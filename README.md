@@ -35,13 +35,13 @@ pip3 install evalidate
 ```python
 from evalidate import base_eval_model, EvalException
 
-src = 'a + 10 > b'
+src = 'a + 10 < b'
 # src = "__import__('os').system('clear')"
 
 model = base_eval_model.clone()
-expr = model.expr(src)
 
 try:
+    expr = model.expr(src)
     print(expr.eval({'a':10, 'b':142}))
 except EvalException as e:
     print(e)
@@ -56,7 +56,7 @@ True
 If you try to execute the potentially dangerous expression (uncomment the second `src` line), the output will be:
 
 ```
-ERR: Operation type Call is not allowed
+Node type 'Call' is not allowed. (whitelist it manually)
 ```
 
 Here's a more practical example: finding inexpensive smartphones that meet specific requirements.
@@ -260,21 +260,40 @@ jg 'category=="phones"' products.json
 
 ### Improve Performance by Using Native `eval()` on Validated Code
 
-Evalidate is fast, but its evaluation machinery still introduces some overhead. If you need maximum performance, you can use Python's native [`eval()`](https://docs.python.org/3/library/functions.html#eval) directly on the validated code:
+Evalidate is fast, but `expr.eval()` adds a small overhead on every call. When you evaluate the same expression against many records, you can run the validated code with Python's native [`eval()`](https://docs.python.org/3/library/functions.html#eval) instead:
 
 ```python
 from evalidate import base_eval_model
 
+products = [
+    {'name': 'Phone',      'price': 799, 'stock': 3},
+    {'name': 'Headphones', 'price': 99,  'stock': 0},
+    {'name': 'Charger',    'price': 25,  'stock': 120},
+]
+
 m = base_eval_model.clone()
-d = dict(a=1, b=2)
-expr = m.expr('a+b')
-r = eval(expr.code, None, d) # <-- native python eval, will run at eval() speed
-print(r)
+expr = m.expr('price < 500 and stock > 0')   # validate once
+
+g = m.eval_globals()                         # build globals once
+for p in products:
+    if eval(expr.code, g, p):                # native eval: data goes to locals
+        print(p['name'])
 ```
 
-This approach provides the same expression-validation guarantees as `Model.Expr.eval()`, because `expr.code` has already passed validation.
+Output:
 
-The differences are minor but important: executing `expr.code` directly can raise arbitrary exceptions, whereas `expr.eval()` raises only `ExecutionException`. Also, if you want to expose functions to the expression, you must do so manually.
+```
+Charger
+```
+
+`expr.code` has already passed validation, so this is as safe as `expr.eval()`, provided you use `m.eval_globals()` as the globals:
+
+- `m.eval_globals()` returns a new dict that contains the model's `imported_functions` and a read-only `__builtins__` with only the functions listed in `allowed_functions`.
+- Never pass `None` or a plain `{}` as globals. With `None`, the expression sees your module's globals. With `{}`, Python adds all of its builtins.
+- Build the globals once and reuse them for every record. This is safe, and it is also faster than creating a new dict on each call. If you later change the model's `allowed_functions` or `imported_functions`, call `eval_globals()` again.
+- Pass the data as locals (the third argument). Python never modifies the locals dict, and a key in your data cannot replace the builtins.
+
+The difference from `expr.eval()` is error handling: native `eval()` can raise any exception (for example, `NameError` when a record has no `stock` key), whereas `expr.eval()` wraps all of them in `ExecutionException`.
 
 ### Custom Mapping Classes
 
@@ -304,17 +323,6 @@ print(res) # 142
 
 Evalidate uses [`ast.parse()`](https://docs.python.org/3/library/ast.html#ast.parse) to generate an [abstract syntax tree (AST)](https://docs.python.org/3/library/ast.html#node-classes), which it then validates.
 
-> **Warning**
->
-> A sufficiently large or deeply nested input string can crash the Python interpreter because of stack-depth limitations in Python's AST compiler.
-
-In my tests, expressions containing 200 nested `int()` calls work:
-
-```python
-int(int(.... int(1)...))
-```
-
-but expressions with 201 nested calls do not. The source code is over 1,000 characters long. Even if Evalidate receives such an expression, it will raise `CompilationException`.
 
 ## Similar Projects and Benchmarks
 

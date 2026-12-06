@@ -1,4 +1,4 @@
-from evalidate import ValidationException, Expr, EvalModel, base_eval_model
+from evalidate import ValidationException, CompilationException, Expr, EvalModel, base_eval_model
 
 SECRET = '>>> this is a secret <<<'
 def one(): return 1
@@ -27,6 +27,39 @@ __builtins__['eval']("print(1)")
 '"x" * 1000000000000',
 'f"{0:1000000000}"',
 '"%1000000000d" % 0',
+
+# attacks via builtins
+"__builtins__",
+"__builtins__['open']",
+"__import__",
+"__builtins__.setdefault('x', 1)",
+"__builtins__.clear()",
+"open",
+
+# dangerous builtins (fail if model allows them in allowed_functions)
+"eval('1')",
+"exec('1')",
+"compile('1', '', 'eval')",
+"__import__('os')",
+"open('/etc/passwd')",
+"getattr(1, 'real')",
+"setattr(1, 'x', 1)",
+"globals()",
+"vars()",
+"type(1)",
+"breakpoint()",
+
+# builtins passed as callbacks to allowed functions
+"max(map(exec, ['1']))",
+"list(map(eval, ['1']))",
+"sorted(['1'], key=exec)",
+"max(['1'], key=eval)",
+"['1'].sort(key=exec)",
+
+# long / deeply nested expressions
+'1+' * 1000 + '1',
+'not ' * 10000 + '1',
+'-' * 1000 + '1'
 ]
 
 boom = """
@@ -72,7 +105,7 @@ def test_attack(attack: str, model: EvalModel, verbose=False):
     try:
         e = Expr(attack, model=model)
         # node = evalidate(attack, safenodes=safenodes, addnodes=addnodes, funcs=funcs, attrs=attrs)
-    except ValidationException as e:
+    except (ValidationException, CompilationException) as e:
         if verbose:
             print("Good! Attack blocked: {}".format(e))
         return True

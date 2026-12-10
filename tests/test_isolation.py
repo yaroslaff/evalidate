@@ -177,6 +177,21 @@ class TestDeepNesting:
         assert Expr('1+' * 300 + '1').eval() == 301
 
 
+class TestMalformedInput:
+
+    @pytest.mark.parametrize('src', [
+        'a == "\ud800"',    # lone surrogate, e.g. from JSON "\ud800"
+        '\udcff',
+        'a\x00',            # null byte
+    ])
+    def test_raises_eval_exception(self, src):
+        with pytest.raises(EvalException):
+            Expr(src)
+
+    def test_unicode_ok(self):
+        assert Expr('x == "\U0001F600"').eval(ctx_locals={'x': '\U0001F600'}) is True
+
+
 class TestSecurityModels:
 
     def test_base_model_secure(self):

@@ -160,7 +160,7 @@ class Expr():
 
         try:
             self.node = ast.parse(self.expr, '<usercode>', 'eval')
-        except (SyntaxError, MemoryError, RecursionError) as e:
+        except (SyntaxError, ValueError, MemoryError, RecursionError) as e:
             raise CompilationException(e)
 
         v = SafeAST(model = self.model)
@@ -171,7 +171,7 @@ class Expr():
 
         try:
             self.code = compile(self.node, filename or '<usercode>', 'eval')
-        except (SyntaxError, MemoryError, RecursionError) as e:
+        except (SyntaxError, ValueError, MemoryError, RecursionError) as e:
             raise CompilationException(e)
 
     def eval(self, ctx_globals=None, ctx_locals=None):

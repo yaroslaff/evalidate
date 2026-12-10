@@ -10,6 +10,7 @@ Example:
 """
 
 import argparse, json, random, uuid
+import sys
 from datetime import datetime, UTC
 try:
     from faker import Faker
@@ -92,7 +93,7 @@ def main():
                 f.write(",\n")
         f.write("\n]\n")
 
-    print(f"Wrote {args.num} products to {args.out}")
+    print(f"Wrote {args.num} products to {args.out}", file=sys.stderr)
 
 if __name__ == "__main__":
     main()

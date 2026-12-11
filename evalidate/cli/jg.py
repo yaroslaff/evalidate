@@ -90,7 +90,7 @@ def main():
                 for k in list(d.keys()):
                     if (keyword.iskeyword(k) or hasattr(builtins, k)):
                         if '_'+k in d:
-                            print(f"Warning: key {k!r} already exists as {' '+k!r}, skipping rename", file=sys.stderr)
+                            print(f"Warning: keys {k!r} (keyword) and {'_'+k!r} both exist; cannot fix dictionary", file=sys.stderr)
                         else:
                             d[f'_{k}'] = d.pop(k)
 

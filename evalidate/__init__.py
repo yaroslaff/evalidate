@@ -40,6 +40,8 @@ class EvalModel:
     allowed_functions: list = dataclasses.field(default_factory=list)
     imported_functions: dict = dataclasses.field(default_factory=dict)
     attributes: list = dataclasses.field(default_factory=list)
+    # simple len() limitation for expression. 10k looks to be more than enough.
+    max_len: int = 10000
 
     # maximal depth of the expression AST (in AST nodes, including Expression
     # and Load nodes: depth of 'a' is 3). Does not depend on sys.getrecursionlimit()
@@ -177,6 +179,9 @@ class Expr():
 
         self.expr = expr
         self.model = model or base_eval_model
+        if len(expr) > self.model.max_len:
+            raise ValidationException(
+                "Expression is too long (max_len={})".format(self.model.max_len))
 
         try:
             self.node = ast.parse(self.expr, '<usercode>', 'eval')

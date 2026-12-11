@@ -167,8 +167,6 @@ class TestDeepNesting:
         '1+' * 1000 + '1',
         'not ' * 1000 + '1',
         '-' * 1000 + '1',
-        '1+' * 10000 + '1',
-        'not ' * 10000 + '1',
         '(' * 1000 + '1' + ')' * 1000,
     ])
     def test_raises_eval_exception(self, src):
@@ -177,6 +175,18 @@ class TestDeepNesting:
 
     def test_reasonable_depth_ok(self):
         assert Expr('1+' * 300 + '1').eval() == 301
+
+    @pytest.mark.parametrize('src', [
+        '1+' * 10000 + '1',
+        'not ' * 10000 + '1',
+    ])
+    def test_parser_errors_wrapped(self, src):
+        # raise max_len so the input reaches ast.parse(), which fails
+        # with RecursionError / MemoryError; must become CompilationException
+        m = base_eval_model.clone()
+        m.max_len = 10**6
+        with pytest.raises(CompilationException):
+            Expr(src, model=m)
 
 
 class TestMalformedInput:
@@ -259,3 +269,22 @@ class TestMaxDepth:
         tree = ast.parse(src, mode='eval')
         Counting(base_eval_model).visit(tree)
         assert len(visited) == len(list(ast.walk(tree)))
+
+
+class TestMaxLen:
+
+    def test_boundary(self):
+        m = base_eval_model.clone()
+        m.max_len = 9
+        assert Expr('1+1+1+1+1', model=m).eval() == 5      # len 9
+        with pytest.raises(ValidationException):
+            Expr('1+1+1+1+11', model=m)                     # len 10
+
+    def test_huge_input_rejected_fast(self):
+        with pytest.raises(ValidationException):
+            Expr(' and '.join(['a'] * 1000000))             # 6 MB
+
+    def test_clone_keeps_max_len(self):
+        m = base_eval_model.clone()
+        m.max_len = 42
+        assert m.clone().max_len == 42

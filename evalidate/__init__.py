@@ -41,6 +41,10 @@ class EvalModel:
     imported_functions: dict = dataclasses.field(default_factory=dict)
     attributes: list = dataclasses.field(default_factory=list)
 
+    # maximal depth of the expression AST (in AST nodes, including Expression
+    # and Load nodes: depth of 'a' is 3). Does not depend on sys.getrecursionlimit()
+    max_depth: int = 500
+
     def eval_globals(self, extra=None):
         """
         Fresh globals dict for eval() of code validated with this model:
@@ -81,6 +85,22 @@ class SafeAST(ast.NodeVisitor):
     def __init__(self, model: EvalModel):
         self.model = model
 
+    def visit(self, node):
+        """
+        Walk the tree iteratively (not recursively), so validation does not
+        depend on sys.getrecursionlimit(). Reject trees deeper than
+        model.max_depth.
+        """
+        stack = [(node, 1)]
+        while stack:
+            node, depth = stack.pop()
+            if depth > self.model.max_depth:
+                raise ValidationException(
+                    "Expression is too deeply nested (max_depth={})".format(
+                        self.model.max_depth))
+            self.generic_visit(node)
+            stack.extend((child, depth + 1) for child in ast.iter_child_nodes(node))
+
     def generic_visit(self, node):
         """Check node, raise exception if node is not in whitelist."""
 
@@ -118,7 +138,7 @@ class SafeAST(ast.NodeVisitor):
                 else:
                     raise ValidationException('Indirect function call')
 
-            ast.NodeVisitor.generic_visit(self, node)
+            # recursion call was here, we do not need it now.
         else:
             raise ValidationException(
                 "Node type {optype!r} is not allowed. (whitelist it manually)".format(

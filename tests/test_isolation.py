@@ -8,6 +8,8 @@ Covers the attacks from the security report:
   - deeply nested expressions raising non-EvalException errors
 """
 import builtins
+import ast
+import sys
 import pytest
 
 from evalidate import (Expr, EvalModel, base_eval_model, EvalException,
@@ -206,4 +208,54 @@ class TestSecurityModels:
         m.nodes.append('Call')
         m.allowed_functions.append(func)
         assert m.test_security() is False
-        
+
+class TestMaxDepth:
+
+    def test_independent_of_recursion_limit(self):
+        old = sys.getrecursionlimit()
+        try:
+            for limit in (1000, 20000):
+                sys.setrecursionlimit(limit)
+                assert base_eval_model.test_security()
+                with pytest.raises(ValidationException):
+                    Expr('1+' * 600 + '1')
+                assert Expr('1+' * 400 + '1').eval() == 401
+        finally:
+            sys.setrecursionlimit(old)
+
+    def test_boundary(self):
+        m = base_eval_model.clone()
+        m.max_depth = 10
+        assert Expr('1+' * 8 + '1', model=m).eval() == 9     # depth 10
+        with pytest.raises(ValidationException):
+            Expr('1+' * 9 + '1', model=m)                     # depth 11
+
+    def test_name_depth(self):
+        # Expression -> Name -> Load
+        m = base_eval_model.clone()
+        m.max_depth = 3
+        assert Expr('a', model=m).eval(ctx_locals={'a': 1}) == 1
+        m.max_depth = 2
+        with pytest.raises(ValidationException):
+            Expr('a', model=m)
+
+    def test_clone_keeps_max_depth(self):
+        m = base_eval_model.clone()
+        m.max_depth = 42
+        assert m.clone().max_depth == 42
+
+    @pytest.mark.parametrize('src', [
+        'a + 1', 'a[b][c]', 'x and (y or (z and w))', 'a if b else c', '1+' * 50 + '1',
+    ])
+    def test_walk_visits_all_nodes(self, src):
+        from evalidate import SafeAST
+        visited = []
+
+        class Counting(SafeAST):
+            def generic_visit(self, node):
+                visited.append(node)
+                return super().generic_visit(node)
+
+        tree = ast.parse(src, mode='eval')
+        Counting(base_eval_model).visit(tree)
+        assert len(visited) == len(list(ast.walk(tree)))

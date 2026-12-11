@@ -323,6 +323,8 @@ print(res) # 142
 
 Evalidate uses [`ast.parse()`](https://docs.python.org/3/library/ast.html#ast.parse) to generate an [abstract syntax tree (AST)](https://docs.python.org/3/library/ast.html#node-classes), which it then validates.
 
+Expressions deeper than `model.max_depth` (500 by default) are rejected with `ValidationException`. Depth is counted in AST nodes, including the root `Expression` node and the `Load` node of each name, so the depth of `a` is 3. The limit does not depend on `sys.getrecursionlimit()`. Very deep input may also be rejected earlier by Python's own parser, with `CompilationException`.
+
 
 ## Similar Projects and Benchmarks
 

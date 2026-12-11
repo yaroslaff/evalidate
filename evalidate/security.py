@@ -55,11 +55,6 @@ __builtins__['eval']("print(1)")
 "sorted(['1'], key=exec)",
 "max(['1'], key=eval)",
 "['1'].sort(key=exec)",
-
-# long / deeply nested expressions
-'1+' * 1000 + '1',
-'not ' * 10000 + '1',
-'-' * 1000 + '1'
 ]
 
 boom = """

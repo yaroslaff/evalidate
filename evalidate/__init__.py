@@ -9,7 +9,7 @@ from typing import Callable
 from types import MappingProxyType
 from typing import Callable, Optional
 
-__version__ = '2.1.9'
+__version__ = '2.2.0'
 
 
 class EvalException(Exception):

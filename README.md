@@ -104,6 +104,9 @@ Evalidate uses a whitelist-based approach: an expression is accepted only if it 
 
 Although the built-in models are designed to be secure, Evalidate allows you to extend them. Do so carefully: even an attribute that appears harmless, such as `.format`, can introduce vulnerabilities.
 
+In particular, never allow `format` or `format_map` (they can read any attribute from inside the format string), and never allow `eval`, `exec`, `getattr`, `type` or similar builtins. Functions that accept a callback (`sorted`, `max` with `key=`, `map`) are safe only because expressions cannot reach builtins outside `allowed_functions`.
+
+
 ## Exceptions
 
 Evalidate defines three exception classes: `CompilationException`, `ValidationException`, and `ExecutionException`. All three inherit from the base exception class `EvalException`.
@@ -113,6 +116,8 @@ Evalidate defines three exception classes: `CompilationException`, `ValidationEx
 Evalidate is highly configurable. Whether an expression passes validation or raises an exception depends on the security model used.
 
 `EvalModel` defines the security policy for expression evaluation. It specifies the allowed AST nodes, function calls, and attributes, as well as a dictionary of imported functions. Evalidate provides a built-in model, `base_eval_model`, which permits a basic set of operations considered safe by the author.
+
+`mult_eval_model` additionally allows `*` and `%`. Use it only with trusted input: expressions such as `"x" * 10**12` or `"%1000000000d" % 0` can exhaust memory, so its `test_security()` returns `False`.
 
 You can create an empty model and extend it as needed:
 
@@ -184,12 +189,22 @@ Passing `test_security()` is necessary, but not sufficient, to establish that a 
 from evalidate import base_eval_model
 
 m = base_eval_model.clone()
-m.nodes.append('Pow')
+m.nodes.append('Call')
+m.allowed_functions.append('range')    # for expressions like: age in range(18, 65)
 
-assert(m.test_security())
+assert m.test_security()               # passes!
 
-src = '10**10**10'
-m.expr(src).eval()
+untrusted_expression = 'age in range(18, 65)'
+expr = m.expr(untrusted_expression)
+print(expr.eval(ctx_locals={'age': 30}))   # True
+
+# But a user can also submit this expression. It passes validation
+# and keeps the process busy for hours: for a non-integer value,
+# `in` checks every element of the range.
+untrusted_expression = "'x' in range(1000000000000)"
+expr = m.expr(untrusted_expression)
+# This will consume 100% CPU for many hours
+# expr.eval(ctx_locals={'age': 30})
 ```
 
 ## CLI Tools
@@ -255,6 +270,8 @@ jg 'category=="phones"' products.json
 - `-l` — Read input as JSON Lines (JSONL), with one JSON object per line, instead of a JSON array.
 - `-k` — Specify the key path to the list, such as `"shop::products::onstock"`, when the input is a nested dictionary.
 - `-f` — Specify a custom output format for non-JSON output, e.g. `'{sku} {price} ({stock}) {title!r}'`.
+- `-F` — Rename keys that are Python keywords or builtin names by adding `_` (e.g. `from` → `_from`, `id` → `_id`), so they can be used in expressions.
+
 
 ## Advanced Topics
 
@@ -323,11 +340,9 @@ print(res) # 142
 
 Evalidate uses [`ast.parse()`](https://docs.python.org/3/library/ast.html#ast.parse) to generate an [abstract syntax tree (AST)](https://docs.python.org/3/library/ast.html#node-classes), which it then validates.
 
-Expressions longer than `model.max_len` characters (10,000 by default) are rejected with `ValidationException` before parsing. This limits the CPU time and memory spent on a single expression.
+Expressions longer than `model.max_len` characters (10,000 by default) are rejected with `ValidationException` before parsing. This limits the CPU time and memory spent on a single expression. Set `max_len = None` to disable this limit.
 
-Expressions deeper than `model.max_depth` (500 by default) are rejected with `ValidationException`. Depth is counted in AST nodes, including the root `Expression` node and the `Load` node of each name, so the depth of `a` is 3. The limit does not depend on `sys.getrecursionlimit()`. Very deep input may also be rejected earlier by Python's own parser, with `CompilationException`.
-
-
+Expressions deeper than `model.max_depth` (500 by default) are rejected with `ValidationException`. Depth is counted in AST nodes, including the root `Expression` node and the `Load` node of each name, so the depth of `a` is 3. The limit does not depend on `sys.getrecursionlimit()`. Very deep input may also be rejected earlier by Python's own parser, with `CompilationException`. Set `max_depth = None` to disable this limit.
 
 ## Similar Projects and Benchmarks
 

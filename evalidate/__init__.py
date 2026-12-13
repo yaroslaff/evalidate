@@ -7,6 +7,7 @@ import dataclasses
 import builtins
 from typing import Callable
 from types import MappingProxyType
+from typing import Callable, Optional
 
 __version__ = '2.1.9'
 
@@ -41,11 +42,12 @@ class EvalModel:
     imported_functions: dict = dataclasses.field(default_factory=dict)
     attributes: list = dataclasses.field(default_factory=list)
     # simple len() limitation for expression. 10k looks to be more than enough.
-    max_len: int = 10000
+    max_len: Optional[int] = 10000      # None: no limit
 
     # maximal depth of the expression AST (in AST nodes, including Expression
     # and Load nodes: depth of 'a' is 3). Does not depend on sys.getrecursionlimit()
-    max_depth: int = 500
+    max_depth: Optional[int] = 500      # None: no limit
+
 
     def eval_globals(self, extra=None):
         """
@@ -96,7 +98,7 @@ class SafeAST(ast.NodeVisitor):
         stack = [(node, 1)]
         while stack:
             node, depth = stack.pop()
-            if depth > self.model.max_depth:
+            if self.model.max_depth is not None and depth > self.model.max_depth:
                 raise ValidationException(
                     "Expression is too deeply nested (max_depth={})".format(
                         self.model.max_depth))
@@ -179,7 +181,7 @@ class Expr():
 
         self.expr = expr
         self.model = model or base_eval_model
-        if len(expr) > self.model.max_len:
+        if self.model.max_len is not None and len(expr) > self.model.max_len:
             raise ValidationException(
                 "Expression is too long (max_len={})".format(self.model.max_len))
 

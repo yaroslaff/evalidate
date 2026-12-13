@@ -254,6 +254,12 @@ class TestMaxDepth:
         m.max_depth = 42
         assert m.clone().max_depth == 42
 
+    def test_none_disables_limit(self):
+        m = base_eval_model.clone()
+        m.max_depth = None
+        assert m.clone().max_depth is None
+        assert Expr('1+' * 600 + '1', model=m).eval() == 601    # deeper than default 500
+
     @pytest.mark.parametrize('src', [
         'a + 1', 'a[b][c]', 'x and (y or (z and w))', 'a if b else c', '1+' * 50 + '1',
     ])
@@ -288,3 +294,8 @@ class TestMaxLen:
         m = base_eval_model.clone()
         m.max_len = 42
         assert m.clone().max_len == 42
+
+    def test_none_disables_limit(self):
+        m = base_eval_model.clone()
+        m.max_len = None
+        assert Expr(' and '.join(['a'] * 3000), model=m).eval(ctx_locals={'a': 1}) == 1   # ~18 KB

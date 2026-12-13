@@ -35,13 +35,13 @@ pip3 install evalidate
 ```python
 from evalidate import base_eval_model, EvalException
 
-src = 'a + 10 > b'
+src = 'a + 10 < b'
 # src = "__import__('os').system('clear')"
 
 model = base_eval_model.clone()
-expr = model.expr(src)
 
 try:
+    expr = model.expr(src)
     print(expr.eval({'a':10, 'b':142}))
 except EvalException as e:
     print(e)
@@ -56,7 +56,7 @@ True
 If you try to execute the potentially dangerous expression (uncomment the second `src` line), the output will be:
 
 ```
-ERR: Operation type Call is not allowed
+Node type 'Call' is not allowed. (whitelist it manually)
 ```
 
 Here's a more practical example: finding inexpensive smartphones that meet specific requirements.
@@ -104,6 +104,9 @@ Evalidate uses a whitelist-based approach: an expression is accepted only if it 
 
 Although the built-in models are designed to be secure, Evalidate allows you to extend them. Do so carefully: even an attribute that appears harmless, such as `.format`, can introduce vulnerabilities.
 
+In particular, never allow `format` or `format_map` (they can read any attribute from inside the format string), and never allow `eval`, `exec`, `getattr`, `type` or similar builtins. Functions that accept a callback (`sorted`, `max` with `key=`, `map`) are safe only because expressions cannot reach builtins outside `allowed_functions`.
+
+
 ## Exceptions
 
 Evalidate defines three exception classes: `CompilationException`, `ValidationException`, and `ExecutionException`. All three inherit from the base exception class `EvalException`.
@@ -113,6 +116,8 @@ Evalidate defines three exception classes: `CompilationException`, `ValidationEx
 Evalidate is highly configurable. Whether an expression passes validation or raises an exception depends on the security model used.
 
 `EvalModel` defines the security policy for expression evaluation. It specifies the allowed AST nodes, function calls, and attributes, as well as a dictionary of imported functions. Evalidate provides a built-in model, `base_eval_model`, which permits a basic set of operations considered safe by the author.
+
+`mult_eval_model` additionally allows `*` and `%`. Use it only with trusted input: expressions such as `"x" * 10**12` or `"%1000000000d" % 0` can exhaust memory, so its `test_security()` returns `False`.
 
 You can create an empty model and extend it as needed:
 
@@ -184,12 +189,22 @@ Passing `test_security()` is necessary, but not sufficient, to establish that a 
 from evalidate import base_eval_model
 
 m = base_eval_model.clone()
-m.nodes.append('Pow')
+m.nodes.append('Call')
+m.allowed_functions.append('range')    # for expressions like: age in range(18, 65)
 
-assert(m.test_security())
+assert m.test_security()               # passes!
 
-src = '10**10**10'
-m.expr(src).eval()
+untrusted_expression = 'age in range(18, 65)'
+expr = m.expr(untrusted_expression)
+print(expr.eval(ctx_locals={'age': 30}))   # True
+
+# But a user can also submit this expression. It passes validation
+# and keeps the process busy for hours: for a non-integer value,
+# `in` checks every element of the range.
+untrusted_expression = "'x' in range(1000000000000)"
+expr = m.expr(untrusted_expression)
+# This will consume 100% CPU for many hours
+# expr.eval(ctx_locals={'age': 30})
 ```
 
 ## CLI Tools
@@ -255,26 +270,47 @@ jg 'category=="phones"' products.json
 - `-l` — Read input as JSON Lines (JSONL), with one JSON object per line, instead of a JSON array.
 - `-k` — Specify the key path to the list, such as `"shop::products::onstock"`, when the input is a nested dictionary.
 - `-f` — Specify a custom output format for non-JSON output, e.g. `'{sku} {price} ({stock}) {title!r}'`.
+- `-F` — Rename keys that are Python keywords or builtin names by adding `_` (e.g. `from` → `_from`, `id` → `_id`), so they can be used in expressions.
+
 
 ## Advanced Topics
 
 ### Improve Performance by Using Native `eval()` on Validated Code
 
-Evalidate is fast, but its evaluation machinery still introduces some overhead. If you need maximum performance, you can use Python's native [`eval()`](https://docs.python.org/3/library/functions.html#eval) directly on the validated code:
+Evalidate is fast, but `expr.eval()` adds a small overhead on every call. When you evaluate the same expression against many records, you can run the validated code with Python's native [`eval()`](https://docs.python.org/3/library/functions.html#eval) instead:
 
 ```python
 from evalidate import base_eval_model
 
+products = [
+    {'name': 'Phone',      'price': 799, 'stock': 3},
+    {'name': 'Headphones', 'price': 99,  'stock': 0},
+    {'name': 'Charger',    'price': 25,  'stock': 120},
+]
+
 m = base_eval_model.clone()
-d = dict(a=1, b=2)
-expr = m.expr('a+b')
-r = eval(expr.code, None, d) # <-- native python eval, will run at eval() speed
-print(r)
+expr = m.expr('price < 500 and stock > 0')   # validate once
+
+g = m.eval_globals()                         # build globals once
+for p in products:
+    if eval(expr.code, g, p):                # native eval: data goes to locals
+        print(p['name'])
 ```
 
-This approach provides the same expression-validation guarantees as `Model.Expr.eval()`, because `expr.code` has already passed validation.
+Output:
 
-The differences are minor but important: executing `expr.code` directly can raise arbitrary exceptions, whereas `expr.eval()` raises only `ExecutionException`. Also, if you want to expose functions to the expression, you must do so manually.
+```
+Charger
+```
+
+`expr.code` has already passed validation, so this is as safe as `expr.eval()`, provided you use `m.eval_globals()` as the globals:
+
+- `m.eval_globals()` returns a new dict that contains the model's `imported_functions` and a read-only `__builtins__` with only the functions listed in `allowed_functions`.
+- Never pass `None` or a plain `{}` as globals. With `None`, the expression sees your module's globals. With `{}`, Python adds all of its builtins.
+- Build the globals once and reuse them for every record. This is safe, and it is also faster than creating a new dict on each call. If you later change the model's `allowed_functions` or `imported_functions`, call `eval_globals()` again.
+- Pass the data as locals (the third argument). Python never modifies the locals dict, and a key in your data cannot replace the builtins.
+
+The difference from `expr.eval()` is error handling: native `eval()` can raise any exception (for example, `NameError` when a record has no `stock` key), whereas `expr.eval()` wraps all of them in `ExecutionException`.
 
 ### Custom Mapping Classes
 
@@ -304,17 +340,9 @@ print(res) # 142
 
 Evalidate uses [`ast.parse()`](https://docs.python.org/3/library/ast.html#ast.parse) to generate an [abstract syntax tree (AST)](https://docs.python.org/3/library/ast.html#node-classes), which it then validates.
 
-> **Warning**
->
-> A sufficiently large or deeply nested input string can crash the Python interpreter because of stack-depth limitations in Python's AST compiler.
+Expressions longer than `model.max_len` characters (10,000 by default) are rejected with `ValidationException` before parsing. This limits the CPU time and memory spent on a single expression. Set `max_len = None` to disable this limit.
 
-In my tests, expressions containing 200 nested `int()` calls work:
-
-```python
-int(int(.... int(1)...))
-```
-
-but expressions with 201 nested calls do not. The source code is over 1,000 characters long. Even if Evalidate receives such an expression, it will raise `CompilationException`.
+Expressions deeper than `model.max_depth` (500 by default) are rejected with `ValidationException`. Depth is counted in AST nodes, including the root `Expression` node and the `Load` node of each name, so the depth of `a` is 3. The limit does not depend on `sys.getrecursionlimit()`. Very deep input may also be rejected earlier by Python's own parser, with `CompilationException`. Set `max_depth = None` to disable this limit.
 
 ## Similar Projects and Benchmarks
 

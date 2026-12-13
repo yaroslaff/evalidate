@@ -4,9 +4,12 @@
 
 import ast
 import dataclasses
+import builtins
 from typing import Callable
+from types import MappingProxyType
+from typing import Callable, Optional
 
-__version__ = '2.1.9'
+__version__ = '2.2.0'
 
 
 class EvalException(Exception):
@@ -38,6 +41,36 @@ class EvalModel:
     allowed_functions: list = dataclasses.field(default_factory=list)
     imported_functions: dict = dataclasses.field(default_factory=dict)
     attributes: list = dataclasses.field(default_factory=list)
+    # simple len() limitation for expression. 10k looks to be more than enough.
+    max_len: Optional[int] = 10000      # None: no limit
+
+    # maximal depth of the expression AST (in AST nodes, including Expression
+    # and Load nodes: depth of 'a' is 3). Does not depend on sys.getrecursionlimit()
+    max_depth: Optional[int] = 500      # None: no limit
+
+
+    def eval_globals(self, extra=None):
+        """
+        Fresh globals dict for eval() of code validated with this model:
+            g = model.eval_globals()
+            eval(expr.code, g, data)
+
+        Only builtins listed in allowed_functions are visible (read-only),
+        plus imported_functions and optional extra globals.
+        '__builtins__' is set last, so neither imported_functions nor extra
+        can override it. Safe to reuse g for many eval() calls.
+        """
+        allowed_builtins = MappingProxyType({
+            name: getattr(builtins, name)
+            for name in self.allowed_functions
+            if hasattr(builtins, name)
+        })
+        return {
+            **self.imported_functions,
+            **(extra or {}),
+            '__builtins__': allowed_builtins,
+        }
+
 
     def clone(self):
         return EvalModel(**dataclasses.asdict(self))
@@ -56,10 +89,37 @@ class SafeAST(ast.NodeVisitor):
     def __init__(self, model: EvalModel):
         self.model = model
 
+    def visit(self, node):
+        """
+        Walk the tree iteratively (not recursively), so validation does not
+        depend on sys.getrecursionlimit(). Reject trees deeper than
+        model.max_depth.
+        """
+        stack = [(node, 1)]
+        while stack:
+            node, depth = stack.pop()
+            if self.model.max_depth is not None and depth > self.model.max_depth:
+                raise ValidationException(
+                    "Expression is too deeply nested (max_depth={})".format(
+                        self.model.max_depth))
+            self.generic_visit(node)
+            stack.extend((child, depth + 1) for child in ast.iter_child_nodes(node))
+
     def generic_visit(self, node):
         """Check node, raise exception if node is not in whitelist."""
 
         if type(node).__name__ in self.model.nodes:
+
+            if isinstance(node, ast.Name):
+                name = node.id
+                if name.startswith('__') and name.endswith('__'):
+                    raise ValidationException(f"Access to dunder name {name!r} is not allowed")
+                if (hasattr(builtins, name)
+                        and name not in ('True', 'False', 'None')
+                        and name not in self.model.allowed_functions
+                        and name not in self.model.imported_functions):
+                    raise ValidationException(f"Builtin name {name!r} is not allowed")
+
 
             if isinstance(node, ast.Attribute):
                 if node.attr not in self.model.attributes:
@@ -82,7 +142,7 @@ class SafeAST(ast.NodeVisitor):
                 else:
                     raise ValidationException('Indirect function call')
 
-            ast.NodeVisitor.generic_visit(self, node)
+            # recursion call was here, we do not need it now.
         else:
             raise ValidationException(
                 "Node type {optype!r} is not allowed. (whitelist it manually)".format(
@@ -114,48 +174,41 @@ base_eval_model = EvalModel(
 mult_eval_model = base_eval_model.clone()
 
 # No RCE, but memory exhaustion attacks: 1e10 ** 1e10, "x" * 1e12, f"{0:1e9}", "%1e9d" % 0
-mult_eval_model.nodes.extend(['Mul', 'Mod'])
+mult_eval_model.nodes.extend(['Mult', 'Mod'])
 
 class Expr():
     def __init__(self, expr, model=None, filename=None):
 
         self.expr = expr
         self.model = model or base_eval_model
+        if self.model.max_len is not None and len(expr) > self.model.max_len:
+            raise ValidationException(
+                "Expression is too long (max_len={})".format(self.model.max_len))
 
         try:
             self.node = ast.parse(self.expr, '<usercode>', 'eval')
-        except SyntaxError as e:
+        except (SyntaxError, ValueError, MemoryError, RecursionError) as e:
             raise CompilationException(e)
 
         v = SafeAST(model = self.model)
-        v.visit(self.node)
+        try:
+            v.visit(self.node)
+        except RecursionError as e:
+            raise CompilationException(e)
 
-        self.code = compile(self.node, filename or '<usercode>', 'eval')
+        try:
+            self.code = compile(self.node, filename or '<usercode>', 'eval')
+        except (SyntaxError, ValueError, MemoryError, RecursionError) as e:
+            raise CompilationException(e)
 
     def eval(self, ctx_globals=None, ctx_locals=None):
-
-        #
-        # PEP709 (python 3.12 and above): list comprehensions works even with data from locals
-        # before 3.12, list comprehensions works only with data in globals 
-        #
-        
         ctx_locals = dict() if ctx_locals is None else ctx_locals
-        ctx_globals = dict() if ctx_globals is None else ctx_globals
-
-        if ctx_globals:
-            ctx_globals = {
-                **self.model.imported_functions,
-                **ctx_globals
-            }
-        else:
-            ctx_globals = self.model.imported_functions    
-    
+        ctx_globals = self.model.eval_globals(ctx_globals)
         try:
             result = eval(self.code, ctx_globals, ctx_locals)
         except Exception as e:
             raise ExecutionException(e)
-        
         return result
-    
+
     def __str__(self):
         return("Expr(expr={expr!r})".format(expr=self.expr))

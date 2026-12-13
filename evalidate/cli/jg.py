@@ -6,6 +6,7 @@ import sys
 import argparse
 import time
 import keyword 
+import builtins
 
 def short_repr(data, limit=100):
     try:
@@ -84,17 +85,20 @@ def main():
 
 
     if args.fix:
-        print("# fixing reserved words in dict keys")
         for d in data:
             if isinstance(d, dict):
                 for k in list(d.keys()):
-                    if keyword.iskeyword(k):
-                        d[f'_{k}'] = d.pop(k)
+                    if (keyword.iskeyword(k) or hasattr(builtins, k)):
+                        if '_'+k in d:
+                            print(f"Warning: keys {k!r} (keyword) and {'_'+k!r} both exist; cannot fix dictionary", file=sys.stderr)
+                        else:
+                            d[f'_{k}'] = d.pop(k)
 
     vprint(f'# loaded {len(data)} records from {args.path}')
 
 
     model = base_eval_model.clone()
+    g = model.eval_globals()
 
     try:    
         expr = model.expr(args.expr)
@@ -113,7 +117,7 @@ def main():
     for p in data:
         try:
             # we use native eval with validated code to get better speed
-            r = eval(expr.code, dict(), p)
+            r = eval(expr.code, g, p)
             if r:
                 out.append(p)
                 c+=1

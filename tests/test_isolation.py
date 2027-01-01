@@ -181,11 +181,19 @@ class TestDeepNesting:
         'not ' * 10000 + '1',
     ])
     def test_parser_errors_wrapped(self, src):
-        # raise max_len so the input reaches ast.parse(), which fails
-        # with RecursionError / MemoryError; must become CompilationException
+        # raise max_len so the input reaches ast.parse(). If that fails with
+        # RecursionError / MemoryError, it must become CompilationException.
+        # Some Python versions can parse the '1+' chain (3.10, and 3.14
+        # depending on the C stack size); max_depth must then reject it.
         m = base_eval_model.clone()
         m.max_len = 10**6
-        with pytest.raises(CompilationException):
+        try:
+            ast.parse(src, '<usercode>', 'eval')
+        except (MemoryError, RecursionError):
+            expected = CompilationException
+        else:
+            expected = ValidationException
+        with pytest.raises(expected):
             Expr(src, model=m)
 
 
